@@ -197,7 +197,8 @@ export function init() {
     return t;
   });
 }
-let MO;
+let MO, TB, TU, TV, TM;
+export const cfg = { recheck: true };
 
 // code of a raw (twist, flip, slice) coset
 const entry = (t, f, s) => { const u = twS[t]; return P1[twR[t] * NF * NS + FN[PK[u * 4096 + (FLK[f] ^ MK[u * NS + s])]] + slC[u * NS + s]]; };
@@ -292,7 +293,7 @@ export const stats2 = { nodes: 0 };
 export function twoPhase(s, opt = {}) {
   init(); init2();
   const st0 = parse(s), maxN = opt.maxNodes ?? Infinity, stopAt = opt.stopAt ?? 0;
-  let best = (opt.maxLen ?? 22) + 1, bestPath = null;
+  let best = opt.best ?? (opt.maxLen ?? 22) + 1, bestPath = null;
   stats2.nodes = 0;
   if (isSolved(st0)) return '';
   const c0 = coordsOf(st0), tm = TW.mv, fm = FL.mv, sm = SL.mv;
@@ -312,9 +313,12 @@ export function twoPhase(s, opt = {}) {
     return false;
   };
   // phase 1 tracks all 3 axes: axis 0 drives the subgroup search, all three bound the total length (< best)
-  const C = new Int32Array(9 * 40), H = new Int32Array(3 * 40), M1 = MAP[1], M2 = MAP[2];
+  const C = new Int32Array(9 * 40), H = new Int32Array(3 * 40), K = new Int32Array(3 * 40), M1 = MAP[1], M2 = MAP[2];
   C.set(c0, 0);
-  for (let a = 0; a < 3; a++) H[a] = hExact(c0[3 * a], c0[3 * a + 1], c0[3 * a + 2]);
+  for (let a = 0; a < 3; a++) { H[a] = hExact(c0[3 * a], c0[3 * a + 1], c0[3 * a + 2]); K[a] = decOf(a, c0[3 * a], c0[3 * a + 1], c0[3 * a + 2]); }
+  if (!TB) { const NT = TW.n; TB = new Int32Array(NT); TU = new Int32Array(NT); TV = new Int32Array(NT); TM = new Int32Array(NT); for (let t = 0; t < NT; t++) { TB[t] = twR[t] * NF * NS; TU[t] = twS[t] * 4096; TV[t] = twS[t] * NS; TM[t] = twS[t] * 64; } }
+  const P = P1, dec = DEC, MO0 = MO[0], MO1 = MO[1], MO2 = MO[2], SC = slC, FNk = FN, PKk = PK, FLKk = FLK, MKk = MK;
+  const ZI = new Int32Array(18 * 40), ZE = new Int32Array(18 * 40), W = new Int32Array(18 * 40 * 16);
   const dfs1 = (g, last) => {
     if (++stats2.nodes > maxN) { out = true; return; }
     const o = g * 9, oh = g * 3;
@@ -329,32 +333,66 @@ export function twoPhase(s, opt = {}) {
       }
       return;
     }
-    const n = o + 9, nh = oh + 3, lim1 = p - g - 1, limT = best - 2 - g;
+    const RECHECK = cfg.recheck, n = o + 9, nh = oh + 3, lim1 = p - g - 1, limT = best - 2 - g, H0 = H[oh], H1 = H[oh + 1], H2 = H[oh + 2];
+    // no child can get back within bounds; an axis just at its bound + 1 must drop: only its decreasing faces
+    if (H0 > lim1 + 1 || H1 > limT + 1 || H2 > limT + 1) return;
+    let allow = 63;
+    if (H0 === lim1 + 1 && H0 <= 9) allow &= K[oh];
+    if (H1 === limT + 1 && H1 <= 9) allow &= K[oh + 1];
+    if (H2 === limT + 1 && H2 <= 9) allow &= K[oh + 2];
+    // batched per axis (independent table loads overlap), children kept in move order
+    const Z = g * 18, a0 = C[o] * 18, b0 = C[o + 1] * 18, c0 = C[o + 2] * 18;
+    let nz = 0;
     for (let m = 0; m < 18; m++) {
       const fc = (m / 3) | 0;
-      if (fc === last || fc === last - 3) { m += 2; continue; }
-      let t = tm[C[o] * 18 + m], f = fm[C[o + 1] * 18 + m], s = sm[C[o + 2] * 18 + m];
-      const x0 = DEC[H[oh] * 4 + code(t, f, s)];
-      if (x0 > lim1) continue;
-      C[n] = t; C[n + 1] = f; C[n + 2] = s;
-      let mm = M1[m];
-      t = tm[C[o + 3] * 18 + mm]; f = fm[C[o + 4] * 18 + mm]; s = sm[C[o + 5] * 18 + mm];
-      const x1 = DEC[H[oh + 1] * 4 + code(t, f, s)];
-      if (x1 > limT) continue;
-      C[n + 3] = t; C[n + 4] = f; C[n + 5] = s;
-      mm = M2[m];
-      t = tm[C[o + 6] * 18 + mm]; f = fm[C[o + 7] * 18 + mm]; s = sm[C[o + 8] * 18 + mm];
-      const x2 = DEC[H[oh + 2] * 4 + code(t, f, s)];
-      if (x2 > limT) continue;
-      C[n + 6] = t; C[n + 7] = f; C[n + 8] = s;
-      H[nh] = x0; H[nh + 1] = x1; H[nh + 2] = x2;
+      if (fc === last || fc === last - 3 || !((allow >> fc) & 1)) { m += 2; continue; }
+      const t = tm[a0 + m], f = fm[b0 + m], s = sm[c0 + m], w = (Z + nz) * 16;
+      W[w] = t; W[w + 1] = f; W[w + 2] = s; W[w + 15] = m;
+      ZI[Z + nz++] = TB[t] + FNk[PKk[TU[t] + (FLKk[f] ^ MKk[TV[t] + s])]] + SC[TV[t] + s];
+    }
+    for (let z = 0; z < nz; z++) ZE[Z + z] = P[ZI[Z + z]];
+    let n1 = 0;
+    const a1 = C[o + 3] * 18, b1 = C[o + 4] * 18, c1 = C[o + 5] * 18;
+    for (let z = 0; z < nz; z++) {
+      const e = ZE[Z + z], x = dec[H0 * 4 + (e & 3)];
+      if (x > lim1) continue;
+      const w = (Z + z) * 16, y = Z + n1++, w2 = y * 16;
+      if (w2 !== w) { W[w2] = W[w]; W[w2 + 1] = W[w + 1]; W[w2 + 2] = W[w + 2]; W[w2 + 15] = W[w + 15]; }
+      W[w2 + 9] = x; W[w2 + 12] = MO0[TM[W[w2]] + (e >> 2)];
+      const mm = M1[W[w2 + 15]], t = tm[a1 + mm], f = fm[b1 + mm], s = sm[c1 + mm];
+      W[w2 + 3] = t; W[w2 + 4] = f; W[w2 + 5] = s;
+      ZI[y] = TB[t] + FNk[PKk[TU[t] + (FLKk[f] ^ MKk[TV[t] + s])]] + SC[TV[t] + s];
+    }
+    for (let z = 0; z < n1; z++) ZE[Z + z] = P[ZI[Z + z]];
+    let n2 = 0;
+    const a2 = C[o + 6] * 18, b2 = C[o + 7] * 18, c2 = C[o + 8] * 18;
+    for (let z = 0; z < n1; z++) {
+      const e = ZE[Z + z], x = dec[H1 * 4 + (e & 3)];
+      if (x > limT) continue;
+      const w = (Z + z) * 16, y = Z + n2++, w2 = y * 16;
+      if (w2 !== w) for (let q = 0; q < 16; q++) W[w2 + q] = W[w + q];
+      W[w2 + 10] = x; W[w2 + 13] = MO1[TM[W[w2 + 3]] + (e >> 2)];
+      const mm = M2[W[w2 + 15]], t = tm[a2 + mm], f = fm[b2 + mm], s = sm[c2 + mm];
+      W[w2 + 6] = t; W[w2 + 7] = f; W[w2 + 8] = s;
+      ZI[y] = TB[t] + FNk[PKk[TU[t] + (FLKk[f] ^ MKk[TV[t] + s])]] + SC[TV[t] + s];
+    }
+    for (let z = 0; z < n2; z++) ZE[Z + z] = P[ZI[Z + z]];
+    for (let z = 0; z < n2; z++) {
+      const e = ZE[Z + z], x2 = dec[H2 * 4 + (e & 3)], w = (Z + z) * 16, lt = RECHECK ? best - 2 - g : limT;
+      // best may have dropped since the batch: re-check the total bound
+      if (x2 > lt || W[w + 10] > lt) continue;
+      for (let q = 0; q < 9; q++) C[n + q] = W[w + q];
+      H[nh] = W[w + 9]; H[nh + 1] = W[w + 10]; H[nh + 2] = x2;
+      K[nh] = W[w + 12]; K[nh + 1] = W[w + 13]; K[nh + 2] = MO2[TM[W[w + 6]] + (e >> 2)];
+      const m = W[w + 15];
       path[g] = m;
-      dfs1(g + 1, fc);
+      dfs1(g + 1, (m / 3) | 0);
       if (out) return;
     }
   };
   const h0 = H[0];
-  for (p = h0; p < best && !out; p++) dfs1(0, -9);
+  // opt.p: search phase-1 length p only (callers interleave directions by p, sharing best through opt.best)
+  if (opt.p !== undefined) { p = opt.p; if (p >= h0 && p < best) dfs1(0, -9); } else for (p = h0; p < best && !out; p++) dfs1(0, -9);
   return bestPath && bestPath.map((m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3]).join(' ');
 }
 // two-phase from each of the 3 axis views (a different subgroup each time), a third of the budget each; keeps the
@@ -401,11 +439,13 @@ export function twoPhase6(s, opt = {}) {
   stats2.nodes = nodes;
   return best;
 }
+// six directions (3 axis views of the cube and of its inverse) interleaved by phase-1 length, as min2phase does:
+// every direction tries length p before any tries p + 1, all sharing one budget and the best length found
 
 // ---- entry: answers every cube of /input in one run, budgeted by node counts (never the clock)
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 const IN = process.env.MAKEFUN_INPUT_DIR ?? '/input', OUTD = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const BUDGET = 1.4e6;
+const BUDGET = 2e6;
 init();
 for (const id of readdirSync(IN).sort()) {
   const cube = readFileSync(`${IN}/${id}/cube.txt`, 'utf8').trim();
